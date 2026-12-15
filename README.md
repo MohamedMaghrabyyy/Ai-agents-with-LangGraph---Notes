@@ -590,9 +590,9 @@ Unlike parallel tool calling, the LLM must receive and process the first result 
 The main idea is that **LangGraph turns the agent's reasoning loop into an explicit, controllable graph**. Instead of manually managing the loop, we define the nodes, transitions, and state, and LangGraph orchestrates their execution.
 
 ````
-## Persistence and Streaming
+# Persistence and Streaming
 
-Agents often handle long-running tasks, making **persistence** and **streaming** important for production applications.
+Agents often handle long-running tasks, which makes **persistence** and **streaming** important for production applications.
 
 - **Persistence:** Saves the agent's state at particular points during execution, allowing it to resume from that state in future interactions.
 - **Streaming:** Emits events as execution progresses, providing visibility into what the agent is doing in real time.
@@ -601,52 +601,68 @@ Agents often handle long-running tasks, making **persistence** and **streaming**
 
 LangGraph uses **checkpointers** to save the graph's state after and between node executions.
 
-For example, `SqliteSaver` uses SQLite as the underlying database.
+For example, `SqliteSaver` uses SQLite as the underlying database:
 
 ```python
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 memory = SqliteSaver.from_conn_string(":memory:")
-````
+```
 
-The in-memory database is temporary and disappears when the application or notebook session ends. For persistent storage, we can connect to an external database. LangGraph also provides checkpointer integrations for databases such as Redis and PostgreSQL.
+> [!NOTE]
+> The in-memory database is temporary and disappears when the application or notebook session ends. For persistent storage, connect to an external database. LangGraph also provides checkpointer integrations for databases such as **Redis** and **PostgreSQL**.
 
 To enable persistence, pass the checkpointer when compiling the graph:
 
-```
+```python
 self.graph = graph.compile(checkpointer=checkpointer)
 ```
 
 We can add `checkpointer` as a parameter to the `Agent` constructor and pass it to `graph.compile()`.
 
-### **Thread IDs**
+### Thread IDs
 
-A **thread ID** identifies a conversation within the checkpointer. It allows multiple conversations to maintain separate states, which is particularly important in production applications with multiple users.
+A **thread ID** identifies a conversation within the checkpointer. It allows multiple conversations to maintain separate states, which is especially important in production applications with multiple users.
 
 We pass a thread configuration when invoking or streaming the graph:
 
+```python
+config = {
+    "configurable": {
+        "thread_id": "1"
+    }
+}
 ```
-config = {    "configurable": {        "thread_id": "1"    }}
-```
 
-Each thread ID has its own persisted conversation state.
+Each thread ID has its own persisted conversation state:
 
-- Reusing the same thread ID continues the existing conversation with access to its history.
-- Using a different thread ID starts a separate conversation without access to the previous thread's history.
+- Reusing the **same** thread ID continues the existing conversation with access to its history.
+- Using a **different** thread ID starts a separate conversation without access to the previous thread's history.
 
-For example:
+**Example:**
 
-1. Thread `1`: "What is the weather in SF?"
-2. Thread `1`: "What about in LA?" — The agent understands that we're still asking about the weather because it has access to the previous conversation.
-3. Thread `1`: "Which is warmer?" — The agent can compare the two cities using the conversation history.
-4. Thread `2`: "Which is warmer?" — The agent cannot determine what we're comparing because this thread has no previous context.
+| Thread | Message | Result |
+|:------:|---------|--------|
+| 1 | "What is the weather in SF?" | Agent looks up the weather in SF. |
+| 1 | "What about in LA?" | Agent understands we're still asking about the weather, since it has the previous conversation. |
+| 1 | "Which is warmer?" | Agent compares the two cities using the conversation history. |
+| 2 | "Which is warmer?" | Agent can't tell what we're comparing, since this thread has no previous context. |
 
-## **Streaming Graph Updates**
+## Streaming Graph Updates
 
-Instead of using `invoke()`, we can use `stream()` to receive updates as the graph executes.
+Instead of using `invoke()`, we can use `stream()` to receive updates as the graph executes:
 
-```
-messages = [    HumanMessage(content="What is the weather in SF?")]config = {    "configurable": {        "thread_id": "1"    }}for event in abot.graph.stream(    {"messages": messages},    config):    print(event)
+```python
+messages = [HumanMessage(content="What is the weather in SF?")]
+
+config = {
+    "configurable": {
+        "thread_id": "1"
+    }
+}
+
+for event in abot.graph.stream({"messages": messages}, config):
+    print(event)
 ```
 
 Since our state contains a `messages` key, the stream returns updates containing messages as the graph progresses.
@@ -659,35 +675,45 @@ For a tool-calling interaction, we receive:
 
 This provides visibility into intermediate execution steps instead of waiting for the entire graph to finish.
 
-## **Streaming LLM Tokens**
+## Streaming LLM Tokens
 
 There are two types of streaming we might care about:
 
 - **Message streaming:** Streams complete messages, such as AI tool calls and tool observations.
-- **Token streaming:** Streams individual tokens generated by the LLM, allowing the user to see the response as it is generated.
+- **Token streaming:** Streams individual tokens generated by the LLM, letting the user see the response as it's generated.
 
 For token streaming, LangChain and LangGraph provide the asynchronous `astream_events()` method.
 
-Because this method is asynchronous, we need an asynchronous checkpointer, such as `AsyncSqliteSaver`, instead of the synchronous `SqliteSaver`.
+Because this method is asynchronous, we need an **asynchronous checkpointer** such as `AsyncSqliteSaver` instead of the synchronous `SqliteSaver`:
 
-```
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSavermemory = AsyncSqliteSaver.from_conn_string(":memory:")
-```
+```python
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-We pass this checkpointer when compiling the graph, just as we did with the synchronous version.
-
-### **Using&#x20;**`astream_events()`
-
-We can listen for events of type `on_chat_model_stream`, which represent streamed LLM output chunks.
-
-```
-async for event in abot.graph.astream_events(    {"messages": messages},    config,    version="v1"):    if event["event"] == "on_chat_model_stream":        content = event["data"]["chunk"].content        if content:            print(content, end="|", flush=True)
+memory = AsyncSqliteSaver.from_conn_string(":memory:")
 ```
 
-The `|` is simply a delimiter used to separate the streamed chunks in the output.
+We pass this checkpointer when compiling the graph, just like with the synchronous version.
 
-**Important detail:** Tool calls may not produce visible streamed text because the model can generate a structured tool call without generating regular text content. When the LLM generates its final response, its tokens are streamed individually.
+### Using `astream_events()`
 
+We can listen for events of type `on_chat_model_stream`, which represent streamed LLM output chunks:
+
+```python
+async for event in abot.graph.astream_events(
+    {"messages": messages},
+    config,
+    version="v1",
+):
+    if event["event"] == "on_chat_model_stream":
+        content = event["data"]["chunk"].content
+        if content:
+            print(content, end="|", flush=True)
+```
+
+The `|` is just a delimiter to separate the streamed chunks in the output.
+
+> [!IMPORTANT]
+> Tool calls may not produce visible streamed text, because the model can generate a structured tool call without generating regular text content. When the LLM generates its final response, its tokens are streamed individually.
 ## **Key Takeaways**
 
 - **Persistence:** Saves agent state so execution and conversations can be resumed.
