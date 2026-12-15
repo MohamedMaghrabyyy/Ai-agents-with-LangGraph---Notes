@@ -726,3 +726,521 @@ The `|` is just a delimiter to separate the streamed chunks in the output.
 - **Human-in-the-loop:** Persistence provides a foundation for workflows where execution can be paused and resumed with human input.
 
 **Main idea:** Persistence allows agents to maintain state across interactions, while streaming provides real-time visibility into their execution. Both are important for building production agents that handle long-running tasks and multiple conversations.
+
+## Human-in-the-Loop with LangGraph
+
+Human-in-the-loop allows humans to monitor and control agent execution. LangGraph supports several interaction patterns:
+
+- Interrupting execution before a node runs, allowing a human to approve or reject an action.
+- Inspecting the current state of the graph.
+- Modifying the current or a previous state.
+- Manually injecting tool results instead of executing the actual tool.
+
+## 1. Custom Message Reducer
+
+Previously, we used `operator.add` to append new messages to the existing messages list.
+
+However, human-in-the-loop workflows may require modifying an existing message rather than always appending new ones.
+
+A custom message reducer can:
+
+- Check whether an incoming message has the same ID as an existing message.
+- Replace the existing message if the IDs match.
+- Otherwise, append the new message.
+
+This is useful when we want to correct an AI message or modify its tool calls without creating duplicate messages.
+
+## 2. Interrupting Execution
+
+LangGraph allows us to interrupt execution before a particular node runs.
+
+We can configure this when compiling the graph:
+
+```python
+self.graph = graph.compile(
+    checkpointer=checkpointer,
+    interrupt_before=["action"]
+)
+```
+
+Here, execution pauses before the `action` node, which is responsible for executing tool calls.
+
+This gives a human the opportunity to inspect and approve the requested actions before they are executed.
+
+### Resuming Execution
+
+After the graph pauses, we can inspect its current state:
+
+```python
+state = abot.graph.get_state(config)
+```
+
+The returned state snapshot contains useful information:
+
+- `state.values`: The actual state data, such as the messages list.
+- `state.next`: The node that is scheduled to execute next.
+- `state.config`: The configuration identifying the thread and checkpoint.
+
+If `state.next` contains `"action"`, it means the graph is waiting to execute the action node.
+
+To resume execution, call `stream()` again with the same thread configuration and `None` as the input:
+
+```python
+for event in abot.graph.stream(None, config):
+    print(event)
+```
+
+Passing `None` tells LangGraph to continue from the saved state rather than start a new execution with new input.
+
+The graph executes the action node, returns the tool result to the LLM, and eventually produces the final response.
+
+## 3. Threads, Thread IDs, and Checkpoints
+
+These concepts are important for understanding persistence and state management.
+
+### Thread
+
+A **thread** represents an execution history associated with a particular conversation.
+
+It contains a sequence of saved state snapshots (checkpoints) as the graph executes.
+
+For example, a conversation might progress through these states:
+
+1. User asks about the weather in SF.
+2. LLM requests a Tavily search.
+3. Tavily returns its results.
+4. LLM generates the final answer.
+5. User asks a follow-up question about LA.
+
+Each state update creates another checkpoint in the thread.
+
+### Thread ID
+
+A **thread ID** identifies a particular conversation within the checkpointer.
+
+```python
+config = {
+    "configurable": {
+        "thread_id": "1"
+    }
+}
+```
+
+- Reusing the same thread ID continues the existing conversation using its persisted state.
+- Using a different thread ID creates a separate conversation with its own state history.
+
+This allows multiple users or conversations to be handled independently.
+
+### Thread Timestamp (`thread_ts`)
+
+A thread can contain multiple checkpoints, and each checkpoint has a unique identifier.
+
+In the older API terminology used in the video, this identifier is called `thread_ts`.
+
+It identifies a particular point in the thread's execution history.
+
+Think of it this way:
+
+- `thread_id`: Which conversation?
+- `thread_ts`: Which saved state within that conversation?
+
+This allows us to retrieve or resume execution from a specific point in the conversation's history.
+
+> [!IMPORTANT]
+> `thread_ts` is being used as a checkpoint identifier here. It is not the same thing as the thread ID.
+
+### Putting It Together
+
+The key distinction to understand is this:
+
+- **State** is all the data the graph currently has access to.
+- **Thread** is the execution history associated with one conversation.
+- **Thread ID** identifies that conversation.
+- **Thread timestamp (`thread_ts`)** identifies a particular saved state/checkpoint within that conversation.
+
+## 4. Understanding State
+
+The **state** is the data maintained by the graph throughout execution.
+
+It is defined by the state schema and can contain multiple attributes.
+
+For our simple agent:
+
+```python
+class AgentState(TypedDict):
+    messages: Annotated[list, operator.add]
+```
+
+The state contains one attribute:
+
+- `messages`: The conversation messages, including human messages, AI responses, and tool results.
+
+Therefore, in this implementation, the state is essentially the conversation history.
+
+However, **state is not necessarily conversation history**. In this particular agent, conversation history is the main part of its state, but more complex agents can store many other things — anything needed by the graph.
+
+For example:
+
+```python
+class AgentState(TypedDict):
+    messages: Annotated[list, operator.add]
+    user_input: str
+    retrieved_documents: list
+    intermediate_steps: Annotated[list, operator.add]
+    final_answer: str
+```
+
+Here, the state contains conversation messages, retrieved documents, intermediate steps, and the final answer.
+
+### State vs. State Snapshot
+
+There is an important distinction:
+
+- **State:** The data currently maintained by the graph.
+- **State snapshot (checkpoint):** A saved copy of that state at a particular point in execution.
+
+For example, imagine the agent has this state:
+
+```python
+{
+    "messages": [
+        HumanMessage(content="What's the weather in LA?"),
+        AIMessage(content="Searching for current weather in LA...")
+    ]
+}
+```
+
+This is the state data at that point.
+
+LangGraph saves a snapshot of it, along with additional checkpoint information such as its thread and checkpoint identifiers.
+
+As execution continues, the graph produces new state snapshots.
+
+### What Does a Checkpoint Contain?
+
+A checkpoint contains more than just the state data.
+
+It includes:
+
+- The state values defined by our `AgentState`.
+- The thread ID identifying the conversation.
+- A unique checkpoint identifier (`thread_ts` in the older API).
+- Information about the execution, such as which node should run next.
+
+This allows LangGraph to restore execution from a particular point.
+
+### Mental Model: Checkpoints in a Thread
+
+Imagine a conversation where the user asks for the weather in LA.
+
+**Thread ID: `1`** — one conversation, containing multiple checkpoints
+
+1. **Checkpoint A — User input** *(State snapshot A)*
+
+   ```text
+   messages:
+     Human: What's the weather in LA?
+   ```
+
+2. **Checkpoint B — LLM requests a tool** *(State snapshot B)*
+
+   ```text
+   messages:
+     Human: What's the weather in LA?
+     AI: Search current weather in Los Angeles
+   ```
+
+3. **Checkpoint C — Tool returns its result** *(State snapshot C)*
+
+   ```text
+   messages:
+     Human: What's the weather in LA?
+     AI: Search current weather in Los Angeles
+     Tool: Sunny, 25°C
+   ```
+
+4. **Checkpoint D — Final response** *(State snapshot D — Latest)*
+
+   ```text
+   messages:
+     Human: What's the weather in LA?
+     AI: Search current weather in Los Angeles
+     Tool: Sunny, 25°C
+     AI: It's sunny and 25°C in LA.
+   ```
+
+Each checkpoint is a snapshot of the entire state at that moment, not just the latest message.
+
+A few important distinctions:
+
+1. The `messages` list is one field in the state. The state can contain other fields too.
+2. A checkpoint is a snapshot of all those fields at a particular point in execution.
+3. A thread groups the checkpoints belonging to one conversation.
+4. The thread ID identifies the thread, while the checkpoint ID identifies a particular snapshot within it.
+5. Updating an old checkpoint creates a new execution branch; it doesn't erase the original history.
+
+## 5. Accessing State and State History
+
+LangGraph provides methods for inspecting and accessing saved states.
+
+### `get_state()`
+
+Returns the latest state snapshot for a thread.
+
+```python
+state = abot.graph.get_state(config)
+
+print(state.values)
+print(state.next)
+print(state.config)
+```
+
+If we provide only the thread ID, LangGraph returns the latest state.
+
+### `get_state_history()`
+
+Returns an iterator over the saved state snapshots for a thread.
+
+```python
+history = list(
+    abot.graph.get_state_history(config)
+)
+```
+
+This allows us to inspect the different checkpoints and their identifiers.
+
+In the example, the history is returned from newest to oldest, so the last element represents the earliest checkpoint.
+
+### `update_state()`
+
+Allows us to modify a saved state.
+
+We provide:
+
+1. The thread configuration identifying the conversation and checkpoint.
+2. The values we want to update.
+
+```python
+abot.graph.update_state(
+    config,
+    {
+        "messages": updated_messages
+    }
+)
+```
+
+The reducer determines how the update is applied.
+
+For example:
+
+- With `operator.add`, new messages are appended.
+- With the custom message reducer, a message with an existing ID replaces the corresponding message.
+
+Updating the state creates a new checkpoint rather than modifying the historical checkpoint in place.
+
+> [!TIP]
+> **One final distinction:** `stream()` and `invoke()` are ways to execute or resume the graph. `get_state()` and `get_state_history()` are ways to inspect its saved state. `update_state()` lets you intervene and change what the graph will do next.
+
+## 6. Correcting an Agent's Tool Call
+
+Consider this scenario:
+
+We ask:
+
+> What's the weather in LA?
+
+The LLM interprets LA as Los Angeles and generates a Tavily search request for Los Angeles.
+
+However, we actually meant Louisiana.
+
+We can correct the agent's action by modifying its current state before executing the tool.
+
+### Step 1: Retrieve the Current State
+
+```python
+current_state = abot.graph.get_state(config)
+current_values = current_state.values
+```
+
+The last message contains the AI response and its tool calls.
+
+```python
+last_message = current_values["messages"][-1]
+tool_calls = last_message.tool_calls
+```
+
+### Step 2: Modify the Tool Call
+
+We retrieve the tool call ID and replace its arguments with the correct search query.
+
+Conceptually, the updated tool call looks like this:
+
+```python
+{
+    "id": tool_call_id,
+    "name": "tavily_search_results_json",
+    "args": {
+        "query": "current weather in Louisiana"
+    }
+}
+```
+
+We then update the AI message's `tool_calls` property with the corrected tool call.
+
+### Step 3: Update the State
+
+```python
+abot.graph.update_state(
+    config,
+    {
+        "messages": [updated_message]
+    }
+)
+```
+
+Because our custom reducer replaces messages with matching IDs, the existing AI message is replaced with the corrected version.
+
+We can inspect the state again to verify the updated search query.
+
+### Step 4: Resume Execution
+
+```python
+for event in abot.graph.stream(None, config):
+    print(event)
+```
+
+The action node now executes the corrected tool call, searching for Louisiana instead of Los Angeles.
+
+The LLM receives the result and generates its response.
+
+## 7. Time Travel
+
+LangGraph stores a history of state snapshots rather than simply overwriting the previous state.
+
+This allows us to go back to an earlier checkpoint and resume execution from there.
+
+### Retrieving Previous States
+
+```python
+history = list(
+    abot.graph.get_state_history(config)
+)
+```
+
+Each snapshot has its own configuration containing its checkpoint identifier.
+
+### Resuming from a Previous Checkpoint
+
+We can select a previous state and use its configuration to resume execution from that point.
+
+```python
+to_replay = history[-1]
+replay_config = to_replay.config
+
+for event in abot.graph.stream(None, replay_config):
+    print(event)
+```
+
+This replays execution from that checkpoint, allowing the graph to continue from that historical state.
+
+This is effectively **time travel**.
+
+### Modifying a Previous Checkpoint
+
+We can also modify a historical state rather than the latest state.
+
+```python
+branch_state = abot.graph.update_state(
+    replay_config,
+    {
+        "messages": [updated_message]
+    }
+)
+```
+
+This creates a new state based on the historical checkpoint.
+
+We can then continue execution from the returned configuration:
+
+```python
+for event in abot.graph.stream(None, branch_state):
+    print(event)
+```
+
+This creates a new execution path (branch) from the selected historical state.
+
+The original execution history is preserved.
+
+## 8. Manually Injecting Tool Results
+
+Sometimes we don't want to execute an actual tool. Instead, we may want to provide the agent with a mocked or manually generated tool result.
+
+For example, suppose the agent is about to call Tavily, but we want to pretend the tool returned `54°C`.
+
+We can manually add a `ToolMessage` to the state.
+
+### Step 1: Get the Tool Call ID
+
+The tool result must reference the tool call that requested it.
+
+```python
+tool_call_id = last_message.tool_calls[0]["id"]
+```
+
+### Step 2: Create a Tool Message
+
+```python
+tool_message = ToolMessage(
+    tool_call_id=tool_call_id,
+    name="tavily_search_results_json",
+    content="54°C"
+)
+```
+
+### Step 3: Update the State
+
+```python
+new_state = abot.graph.update_state(
+    config,
+    {
+        "messages": [tool_message]
+    },
+    as_node="action"
+)
+```
+
+The `as_node="action"` parameter is important here.
+
+Normally, the graph is about to execute the action node because the AI message requested a tool call.
+
+However, we have manually provided the tool result, effectively pretending that the action node already executed.
+
+By specifying `as_node="action"`, we tell LangGraph to treat this state update as if it came from the action node.
+
+This changes the graph's execution position so that it proceeds to the LLM instead of executing the tool again.
+
+### Step 4: Resume Execution
+
+```python
+for event in abot.graph.stream(None, new_state):
+    print(event)
+```
+
+The LLM receives the manually injected tool result and generates a response without actually calling Tavily.
+
+## Key Takeaways
+
+- **Human-in-the-loop:** Allows humans to inspect, approve, reject, or modify agent execution.
+- **`interrupt_before`:** Pauses execution before a specified node.
+- **`get_state()`:** Retrieves the current state snapshot.
+- **`get_state_history()`:** Retrieves the history of state snapshots for a thread.
+- **`update_state()`:** Creates a new checkpoint with modified state values.
+- **`thread_id`:** Identifies a conversation.
+- **`thread_ts`:** Identifies a particular checkpoint within a thread in the older API terminology.
+- **State:** All the data maintained by the graph, defined by its state schema.
+- **State Snapshot:** A saved copy of the graph's state at a particular point in execution.
+- **Time Travel:** Allows us to resume execution from a previous checkpoint.
+- **Branching:** Allows us to modify a historical checkpoint and create a new execution path.
+- **`as_node`:** Specifies which node should be treated as the source of a manual state update, affecting where execution continues.
+
+The main idea is that LangGraph doesn't just maintain the agent's current state. It also preserves a history of state snapshots, allowing us to inspect, modify, replay, and branch execution. Combined with interrupts, this gives humans significant control over what an agent does.
