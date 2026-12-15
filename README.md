@@ -37,8 +37,9 @@ The LangChain Hub also provides a collection of reusable prompts contributed by 
 ### Tools
 
 Tools allow the agent to interact with external functionality.
+Tool calling in a loop is better than one-shot prompting because it allows us to retrieve information the model wasn't trained on, such as current or external data. It also allows us to obtain the sources behind the response, which helps reduce hallucinations and improve the quality and reliability of the result.
 
-In this lesson, we use **Tavily Search**, imported from the LangChain Community package, which provides many integrations with external tools.
+Here, we use **Tavily Search**, imported from the LangChain Community package, which provides many integrations with external tools.
 
 We initialize it with:
 
