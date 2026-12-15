@@ -1244,3 +1244,28 @@ The LLM receives the manually injected tool result and generates a response with
 - **`as_node`:** Specifies which node should be treated as the source of a manual state update, affecting where execution continues.
 
 The main idea is that LangGraph doesn't just maintain the agent's current state. It also preserves a history of state snapshots, allowing us to inspect, modify, replay, and branch execution. Combined with interrupts, this gives humans significant control over what an agent does.
+
+## Other Agent Architectures
+
+### Multi-Agent
+
+Multiple agents work on the **same shared state**, passing it from one agent to the next. Each agent can be a prompt and an LLM, can also have its own tools, or can even run its own internal loop.
+
+### Supervisor
+
+A **supervisor agent** routes and coordinates a set of sub-agents and decides what input each one gets. The sub-agents can be graphs with their own internal states, so there isn't necessarily one shared state. This works best when the supervisor is a powerful LLM, since planning and routing take a lot of intelligence.
+
+### Flow Engineering
+
+**Flow engineering** means designing the right information flow for agents to think and act. The term comes from the **AlphaCodium** paper, which reached state-of-the-art coding performance with a mostly directed pipeline that loops at a few key points (the initial code solution, iterating on public tests, and iterating on AI-generated tests).
+
+### Plan-and-Execute
+
+The agent **plans explicitly up front**, then executes the plan step by step, usually through sub-agents. After each step it may update the plan. At the end, it checks whether the plan succeeded: if it did, it returns to the user, and if not, it replans.
+
+### Language Agent Tree Search (LATS)
+
+The agent runs a **tree search over possible actions**. It generates an action, reflects on it, then branches into sub-actions. Reflection results are **backpropagated** to update parent nodes, and the agent can jump back to an earlier state to explore a better branch. This relies heavily on **persistence**, since the agent has to go back in time to previous states.
+
+> [!NOTE]
+> All of these are more complex agentic flows, cyclic or not. LangGraph's focus on **controllability** is meant to make building them practical.
