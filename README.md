@@ -589,7 +589,6 @@ Unlike parallel tool calling, the LLM must receive and process the first result 
 
 The main idea is that **LangGraph turns the agent's reasoning loop into an explicit, controllable graph**. Instead of manually managing the loop, we define the nodes, transitions, and state, and LangGraph orchestrates their execution.
 
-````
 # Persistence and Streaming
 
 Agents often handle long-running tasks, which makes **persistence** and **streaming** important for production applications.
@@ -714,17 +713,16 @@ The `|` is just a delimiter to separate the streamed chunks in the output.
 
 > [!IMPORTANT]
 > Tool calls may not produce visible streamed text, because the model can generate a structured tool call without generating regular text content. When the LLM generates its final response, its tokens are streamed individually.
-## **Key Takeaways**
+
+## Key Takeaways
 
 - **Persistence:** Saves agent state so execution and conversations can be resumed.
 - **Checkpointer:** Saves graph state after and between node executions.
-- `SqliteSaver`**:** Provides SQLite-based persistence; an in-memory database is temporary.
+- **`SqliteSaver`:** Provides SQLite-based persistence; an in-memory database is temporary.
 - **Thread ID:** Separates conversations and identifies which persisted state to resume.
-- `stream()`**:** Streams graph updates, including AI messages and tool results.
-- `astream_events()`**:** Asynchronously streams detailed execution events, including LLM token chunks.
-- `AsyncSqliteSaver`**:** An asynchronous SQLite checkpointer used with asynchronous graph methods.
+- **`stream()`:** Streams graph updates, including AI messages and tool results.
+- **`astream_events()`:** Asynchronously streams detailed execution events, including LLM token chunks.
+- **`AsyncSqliteSaver`:** An asynchronous SQLite checkpointer used with asynchronous graph methods.
 - **Human-in-the-loop:** Persistence provides a foundation for workflows where execution can be paused and resumed with human input.
 
 **Main idea:** Persistence allows agents to maintain state across interactions, while streaming provides real-time visibility into their execution. Both are important for building production agents that handle long-running tasks and multiple conversations.
-
-```
